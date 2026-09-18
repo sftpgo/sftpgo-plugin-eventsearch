@@ -1,4 +1,4 @@
-// Copyright (C) 2021-2023 Nicola Murino
+// Copyright (C) 2021-2026 Nicola Murino
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published
@@ -11,10 +11,11 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -34,74 +35,89 @@ func (s *Searcher) SearchFsEvents(filters *eventsearcher.FsEventSearch) ([]byte,
 		return nil, errNoLimit
 	}
 
-	sess, cancel := getDefaultSession()
+	ctx, cancel := context.WithTimeout(context.Background(), defaultQueryTimeout)
 	defer cancel()
 
-	var results []FsEvent
+	qb := newQueryBuilder(
+		buildSelectClause(fsEventSelectColumns),
+		"FROM eventstore_fs_events",
+	)
+
 	if filters.StartTimestamp > 0 {
-		sess = sess.Where("timestamp >= ?", filters.StartTimestamp)
+		qb.addWhere(quoteColumn("timestamp")+" >= ?", filters.StartTimestamp)
 	}
 	if filters.EndTimestamp > 0 {
-		sess = sess.Where("timestamp <= ?", filters.EndTimestamp)
+		qb.addWhere(quoteColumn("timestamp")+" <= ?", filters.EndTimestamp)
 	}
 	if len(filters.Actions) > 0 {
-		sess = sess.Where("action IN ?", filters.Actions)
+		qb.addWhereIn("action", toAnySlice(filters.Actions))
 	}
 	if filters.Username != "" {
-		sess = sess.Where("username = ?", filters.Username)
+		qb.addWhere("username = ?", filters.Username)
 	}
 	if filters.IP != "" {
-		sess = sess.Where("ip = ?", filters.IP)
+		qb.addWhere("ip = ?", filters.IP)
 	}
 	if filters.SSHCmd != "" {
-		sess = sess.Where("ssh_cmd = ?", filters.SSHCmd)
+		qb.addWhere("ssh_cmd = ?", filters.SSHCmd)
 	}
 	if len(filters.Protocols) > 0 {
-		sess = sess.Where("protocol IN ?", filters.Protocols)
+		qb.addWhereIn("protocol", toAnySlice(filters.Protocols))
 	}
 	if len(filters.InstanceIDs) > 0 {
-		sess = sess.Where("instance_id IN ?", filters.InstanceIDs)
+		qb.addWhereIn("instance_id", toAnySlice(filters.InstanceIDs))
 	}
 	if len(filters.Statuses) > 0 {
-		sess = sess.Where("status IN ?", filters.Statuses)
+		qb.addWhereIn("status", toAnySliceInt32(filters.Statuses))
 	}
 	if filters.FsProvider >= 0 {
-		sess = sess.Where("fs_provider = ?", filters.FsProvider)
+		qb.addWhere("fs_provider = ?", filters.FsProvider)
 	}
 	if filters.Bucket != "" {
-		sess = sess.Where("bucket = ?", filters.Bucket)
+		qb.addWhere("bucket = ?", filters.Bucket)
 	}
 	if filters.Endpoint != "" {
-		sess = sess.Where("endpoint = ?", filters.Endpoint)
+		qb.addWhere("endpoint = ?", filters.Endpoint)
 	}
 	if filters.Role != "" {
-		sess = sess.Where("role = ?", filters.Role)
+		qb.addWhere("role = ?", filters.Role)
 	}
-	sess = sess.Limit(filters.Limit)
+
+	qb.limit = filters.Limit
 
 	if filters.Order == 0 {
 		if filters.FromID != "" {
-			sess = sess.Where("id < ?", filters.FromID)
+			qb.addCompositeCursor("eventstore_fs_events", filters.FromID, true)
 		}
-		sess = sess.Order("timestamp DESC, id DESC").Find(&results)
+		qb.orderBy = quoteColumn("timestamp") + " DESC, id DESC"
 	} else {
 		if filters.FromID != "" {
-			sess = sess.Where("id > ?", filters.FromID)
+			qb.addCompositeCursor("eventstore_fs_events", filters.FromID, false)
 		}
-		sess = sess.Order("timestamp ASC, id ASC").Find(&results)
+		qb.orderBy = quoteColumn("timestamp") + " ASC, id ASC"
 	}
-	err := sess.Error
+
+	query, args := qb.build()
+	rows, err := dbHandle.QueryContext(ctx, query, args...)
 	if err != nil {
 		logger.AppLogger.Warn("unable to search fs events", "error", err)
 		return nil, err
 	}
+	defer rows.Close()
 
-	data, err := json.Marshal(results)
-	if err != nil {
+	results := make([]FsEvent, 0)
+	for rows.Next() {
+		ev, err := scanFsEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, ev)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	return data, err
+	return json.Marshal(results)
 }
 
 func (s *Searcher) SearchProviderEvents(filters *eventsearcher.ProviderEventSearch) ([]byte, error) {
@@ -109,65 +125,82 @@ func (s *Searcher) SearchProviderEvents(filters *eventsearcher.ProviderEventSear
 		return nil, errNoLimit
 	}
 
-	sess, cancel := getDefaultSession()
+	ctx, cancel := context.WithTimeout(context.Background(), defaultQueryTimeout)
 	defer cancel()
 
-	var results []ProviderEvent
+	columns := providerEventSelectColumns
 	if filters.OmitObjectData {
-		sess = sess.Omit("object_data")
+		columns = providerEventSelectColumnsNoData
 	}
+
+	qb := newQueryBuilder(
+		buildSelectClause(columns),
+		"FROM eventstore_provider_events",
+	)
+
 	if filters.StartTimestamp > 0 {
-		sess = sess.Where("timestamp >= ?", filters.StartTimestamp)
+		qb.addWhere(quoteColumn("timestamp")+" >= ?", filters.StartTimestamp)
 	}
 	if filters.EndTimestamp > 0 {
-		sess = sess.Where("timestamp <= ?", filters.EndTimestamp)
+		qb.addWhere(quoteColumn("timestamp")+" <= ?", filters.EndTimestamp)
 	}
 	if len(filters.Actions) > 0 {
-		sess = sess.Where("action IN ?", filters.Actions)
+		qb.addWhereIn("action", toAnySlice(filters.Actions))
 	}
 	if filters.Username != "" {
-		sess = sess.Where("username = ?", filters.Username)
+		qb.addWhere("username = ?", filters.Username)
 	}
 	if filters.IP != "" {
-		sess = sess.Where("ip = ?", filters.IP)
+		qb.addWhere("ip = ?", filters.IP)
 	}
 	if len(filters.ObjectTypes) > 0 {
-		sess = sess.Where("object_type IN ?", filters.ObjectTypes)
+		qb.addWhereIn("object_type", toAnySlice(filters.ObjectTypes))
 	}
 	if filters.ObjectName != "" {
-		sess = sess.Where("object_name = ?", filters.ObjectName)
+		qb.addWhere("object_name = ?", filters.ObjectName)
 	}
 	if len(filters.InstanceIDs) > 0 {
-		sess = sess.Where("instance_id IN ?", filters.InstanceIDs)
+		qb.addWhereIn("instance_id", toAnySlice(filters.InstanceIDs))
 	}
 	if filters.Role != "" {
-		sess = sess.Where("role = ?", filters.Role)
+		qb.addWhere("role = ?", filters.Role)
 	}
-	sess = sess.Limit(filters.Limit)
+
+	qb.limit = filters.Limit
 
 	if filters.Order == 0 {
 		if filters.FromID != "" {
-			sess = sess.Where("id < ?", filters.FromID)
+			qb.addCompositeCursor("eventstore_provider_events", filters.FromID, true)
 		}
-		sess = sess.Order("timestamp DESC, id DESC").Find(&results)
+		qb.orderBy = quoteColumn("timestamp") + " DESC, id DESC"
 	} else {
 		if filters.FromID != "" {
-			sess = sess.Where("id > ?", filters.FromID)
+			qb.addCompositeCursor("eventstore_provider_events", filters.FromID, false)
 		}
-		sess = sess.Order("timestamp ASC, id ASC").Find(&results)
+		qb.orderBy = quoteColumn("timestamp") + " ASC, id ASC"
 	}
-	err := sess.Error
+
+	query, args := qb.build()
+	rows, err := dbHandle.QueryContext(ctx, query, args...)
 	if err != nil {
 		logger.AppLogger.Warn("unable to search provider events", "error", err)
 		return nil, err
 	}
+	defer rows.Close()
 
-	data, err := json.Marshal(results)
-	if err != nil {
+	results := make([]ProviderEvent, 0)
+	for rows.Next() {
+		ev, err := scanProviderEvent(rows, filters.OmitObjectData)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, ev)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	return data, err
+	return json.Marshal(results)
 }
 
 func (s *Searcher) SearchLogEvents(filters *eventsearcher.LogEventSearch) ([]byte, error) {
@@ -175,57 +208,181 @@ func (s *Searcher) SearchLogEvents(filters *eventsearcher.LogEventSearch) ([]byt
 		return nil, errNoLimit
 	}
 
-	sess, cancel := getDefaultSession()
+	ctx, cancel := context.WithTimeout(context.Background(), defaultQueryTimeout)
 	defer cancel()
 
-	var results []LogEvent
+	qb := newQueryBuilder(
+		buildSelectClause(logEventSelectColumns),
+		"FROM eventstore_log_events",
+	)
+
 	if filters.StartTimestamp > 0 {
-		sess = sess.Where("timestamp >= ?", filters.StartTimestamp)
+		qb.addWhere(quoteColumn("timestamp")+" >= ?", filters.StartTimestamp)
 	}
 	if filters.EndTimestamp > 0 {
-		sess = sess.Where("timestamp <= ?", filters.EndTimestamp)
+		qb.addWhere(quoteColumn("timestamp")+" <= ?", filters.EndTimestamp)
 	}
 	if len(filters.Events) > 0 {
-		sess = sess.Where("event IN ?", filters.Events)
+		qb.addWhereIn("event", toAnySliceInt32(filters.Events))
 	}
 	if len(filters.Protocols) > 0 {
-		sess = sess.Where("protocol IN ?", filters.Protocols)
+		qb.addWhereIn("protocol", toAnySlice(filters.Protocols))
 	}
 	if filters.Username != "" {
-		sess = sess.Where("username = ?", filters.Username)
+		qb.addWhere("username = ?", filters.Username)
 	}
 	if filters.IP != "" {
-		sess = sess.Where("ip = ?", filters.IP)
+		qb.addWhere("ip = ?", filters.IP)
 	}
 	if len(filters.InstanceIDs) > 0 {
-		sess = sess.Where("instance_id IN ?", filters.InstanceIDs)
+		qb.addWhereIn("instance_id", toAnySlice(filters.InstanceIDs))
 	}
 	if filters.Role != "" {
-		sess = sess.Where("role = ?", filters.Role)
+		qb.addWhere("role = ?", filters.Role)
 	}
-	sess = sess.Limit(filters.Limit)
+
+	qb.limit = filters.Limit
 
 	if filters.Order == 0 {
 		if filters.FromID != "" {
-			sess = sess.Where("id < ?", filters.FromID)
+			qb.addCompositeCursor("eventstore_log_events", filters.FromID, true)
 		}
-		sess = sess.Order("timestamp DESC, id DESC").Find(&results)
+		qb.orderBy = quoteColumn("timestamp") + " DESC, id DESC"
 	} else {
 		if filters.FromID != "" {
-			sess = sess.Where("id > ?", filters.FromID)
+			qb.addCompositeCursor("eventstore_log_events", filters.FromID, false)
 		}
-		sess = sess.Order("timestamp ASC, id ASC").Find(&results)
+		qb.orderBy = quoteColumn("timestamp") + " ASC, id ASC"
 	}
-	err := sess.Error
+
+	query, args := qb.build()
+	rows, err := dbHandle.QueryContext(ctx, query, args...)
 	if err != nil {
 		logger.AppLogger.Warn("unable to search log events", "error", err)
 		return nil, err
 	}
+	defer rows.Close()
 
-	data, err := json.Marshal(results)
-	if err != nil {
+	results := make([]LogEvent, 0)
+	for rows.Next() {
+		ev, err := scanLogEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, ev)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	return data, err
+	return json.Marshal(results)
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanFsEvent(row rowScanner) (FsEvent, error) {
+	var ev FsEvent
+	var fsPath, fsTargetPath, virtualPath, virtualTargetPath sql.NullString
+	var sshCmd, ip, sessionID, bucket, endpoint, role, instanceID sql.NullString
+	var fileSize, elapsed sql.NullInt64
+	var status, fsProvider, openFlags sql.NullInt32
+
+	err := row.Scan(
+		&ev.ID, &ev.Timestamp, &ev.Action, &ev.Username,
+		&fsPath, &fsTargetPath, &virtualPath, &virtualTargetPath,
+		&sshCmd, &fileSize, &elapsed, &status,
+		&ev.Protocol, &ip, &sessionID, &fsProvider,
+		&bucket, &endpoint, &openFlags, &role, &instanceID,
+	)
+	if err != nil {
+		return ev, err
+	}
+	ev.FsPath = fsPath.String
+	ev.FsTargetPath = fsTargetPath.String
+	ev.VirtualPath = virtualPath.String
+	ev.VirtualTargetPath = virtualTargetPath.String
+	ev.SSHCmd = sshCmd.String
+	ev.FileSize = fileSize.Int64
+	ev.Elapsed = elapsed.Int64
+	ev.Status = int(status.Int32)
+	ev.IP = ip.String
+	ev.SessionID = sessionID.String
+	ev.FsProvider = int(fsProvider.Int32)
+	ev.Bucket = bucket.String
+	ev.Endpoint = endpoint.String
+	ev.OpenFlags = int(openFlags.Int32)
+	ev.Role = role.String
+	ev.InstanceID = instanceID.String
+	return ev, nil
+}
+
+func scanProviderEvent(row rowScanner, omitObjectData bool) (ProviderEvent, error) {
+	var ev ProviderEvent
+	var ip, objectType, objectName, role, instanceID sql.NullString
+
+	if omitObjectData {
+		err := row.Scan(
+			&ev.ID, &ev.Timestamp, &ev.Action, &ev.Username,
+			&ip, &objectType, &objectName,
+			&role, &instanceID,
+		)
+		if err != nil {
+			return ev, err
+		}
+	} else {
+		var objectData []byte
+		err := row.Scan(
+			&ev.ID, &ev.Timestamp, &ev.Action, &ev.Username,
+			&ip, &objectType, &objectName, &objectData,
+			&role, &instanceID,
+		)
+		if err != nil {
+			return ev, err
+		}
+		ev.ObjectData = objectData
+	}
+	ev.IP = ip.String
+	ev.ObjectType = objectType.String
+	ev.ObjectName = objectName.String
+	ev.Role = role.String
+	ev.InstanceID = instanceID.String
+	return ev, nil
+}
+
+func scanLogEvent(row rowScanner) (LogEvent, error) {
+	var ev LogEvent
+	var protocol, username, ip, message, role, instanceID sql.NullString
+
+	err := row.Scan(
+		&ev.ID, &ev.Timestamp, &ev.Event, &protocol,
+		&username, &ip, &message, &role, &instanceID,
+	)
+	if err != nil {
+		return ev, err
+	}
+	ev.Protocol = protocol.String
+	ev.Username = username.String
+	ev.IP = ip.String
+	ev.Message = message.String
+	ev.Role = role.String
+	ev.InstanceID = instanceID.String
+	return ev, nil
+}
+
+func toAnySlice[T any](s []T) []any {
+	result := make([]any, len(s))
+	for i, v := range s {
+		result[i] = v
+	}
+	return result
+}
+
+func toAnySliceInt32(s []int32) []any {
+	result := make([]any, len(s))
+	for i, v := range s {
+		result[i] = v
+	}
+	return result
 }

@@ -1,4 +1,4 @@
-// Copyright (C) 2021-2023 Nicola Murino
+// Copyright (C) 2021-2026 Nicola Murino
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published
@@ -16,7 +16,7 @@ package db
 
 // FsEvent defines a filesystem event
 type FsEvent struct {
-	ID                string `json:"id" gorm:"primaryKey"`
+	ID                string `json:"id"`
 	Timestamp         int64  `json:"timestamp"`
 	Action            string `json:"action"`
 	Username          string `json:"username"`
@@ -37,9 +37,4 @@ type FsEvent struct {
 	OpenFlags         int    `json:"open_flags,omitempty"`
 	Role              string `json:"role,omitempty"`
 	InstanceID        string `json:"instance_id,omitempty"`
-}
-
-// TableName defines the database table name
-func (ev *FsEvent) TableName() string {
-	return "eventstore_fs_events"
 }

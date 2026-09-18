@@ -1,4 +1,4 @@
-// Copyright (C) 2021-2023 Nicola Murino
+// Copyright (C) 2021-2026 Nicola Murino
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published
@@ -16,7 +16,7 @@ package db
 
 // LogEvent defines a log event
 type LogEvent struct {
-	ID         string `json:"id" gorm:"primaryKey"`
+	ID         string `json:"id"`
 	Timestamp  int64  `json:"timestamp"`
 	Event      int    `json:"event"`
 	Protocol   string `json:"protocol,omitempty"`
@@ -25,9 +25,4 @@ type LogEvent struct {
 	Message    string `json:"message,omitempty"`
 	Role       string `json:"role,omitempty"`
 	InstanceID string `json:"instance_id,omitempty"`
-}
-
-// TableName defines the database table name
-func (ev *LogEvent) TableName() string {
-	return "eventstore_log_events"
 }
